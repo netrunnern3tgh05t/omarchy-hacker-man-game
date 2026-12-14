@@ -17,7 +17,11 @@ const shade = (c, k) => { k = clamp(k, 0, 1); return [BG[0] + (c[0] - BG[0]) * k
 const mixc = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 
 // ---------------------------------------------------------------- glyphs
-const COLS = 160, ROWS = 45, NC = COLS * ROWS;
+const MC = 160, ROWS = 45, NC = MC * ROWS;         // map and layout grid (every map is this size)
+const MAXC = 320, SNC = MAXC * ROWS;               // widest screen grid: 32:9
+// COLS is the width being drawn into: MC for layouts (offset DX to centre them), SC inside full()
+let COLS = MC, SC = MC, DX = 0, LX = 0;
+function full(fn) { const a = COLS, b = DX; COLS = SC; DX = 0; try { fn(); } finally { COLS = a; DX = b; } }
 const QG = ' ▗▖▄▝▐▞▟▘▚▌▙▀▜▛█';           // bits: TL=8 TR=4 BL=2 BR=1
 const KATA = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ';
 const DATA = KATA + KATA + '0123456789ABCDEF';
@@ -83,24 +87,26 @@ function buildAtlas() {
 
 // ---------------------------------------------------------------- the cell screen
 const S = {
-  ch: new Uint16Array(NC), fg: new Float32Array(NC * 3), cov: new Float32Array(NC),
-  pix: new Float32Array(NC * 2 * 3), bgo: new Float32Array(NC * 3), bgm: new Uint8Array(NC), glow: 0.4,
+  ch: new Uint16Array(SNC), fg: new Float32Array(SNC * 3), cov: new Float32Array(SNC),
+  pix: new Float32Array(SNC * 2 * 3), bgo: new Float32Array(SNC * 3), bgm: new Uint8Array(SNC), glow: 0.4,
 };
 function sClear() {
   S.ch.fill(0); S.cov.fill(0); S.bgm.fill(0);
   const p = S.pix;
-  for (let i = 0; i < NC * 2; i++) { p[i * 3] = BG[0]; p[i * 3 + 1] = BG[1]; p[i * 3 + 2] = BG[2]; }
+  for (let i = 0; i < SNC * 2; i++) { p[i * 3] = BG[0]; p[i * 3 + 1] = BG[1]; p[i * 3 + 2] = BG[2]; }
 }
 function put(r, c, ch, col, cov = 0.35) {
-  if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
-  const i = r * COLS + c, g = gi(ch);
+  c += DX;
+  if (r < 0 || r >= ROWS || c < 0 || c >= SC) return;
+  const i = r * MAXC + c, g = gi(ch);
   S.ch[i] = g;
   S.fg[i * 3] = col[0]; S.fg[i * 3 + 1] = col[1]; S.fg[i * 3 + 2] = col[2];
   S.cov[i] = g ? cov : 0;
 }
 function putg(r, c, g, col, cov) {            // by glyph index
-  if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
-  const i = r * COLS + c;
+  c += DX;
+  if (r < 0 || r >= ROWS || c < 0 || c >= SC) return;
+  const i = r * MAXC + c;
   S.ch[i] = g;
   S.fg[i * 3] = col[0]; S.fg[i * 3 + 1] = col[1]; S.fg[i * 3 + 2] = col[2];
   S.cov[i] = g ? cov : 0;
@@ -108,20 +114,20 @@ function putg(r, c, g, col, cov) {            // by glyph index
 function text(r, c, s, col, bg = null, cov = 0.3) {
   if (r < 0 || r >= ROWS) return;
   for (let k = 0; k < s.length; k++) {
-    const cc = c + k;
-    if (cc < 0 || cc >= COLS) continue;
-    if (s[k] !== '\0') put(r, cc, s[k], col, cov);
-    if (bg) { const i = r * COLS + cc; S.bgo[i * 3] = bg[0]; S.bgo[i * 3 + 1] = bg[1]; S.bgo[i * 3 + 2] = bg[2]; S.bgm[i] = 1; }
+    const cc = c + k + DX;
+    if (cc < 0 || cc >= SC) continue;
+    if (s[k] !== '\0') put(r, c + k, s[k], col, cov);
+    if (bg) { const i = r * MAXC + cc; S.bgo[i * 3] = bg[0]; S.bgo[i * 3 + 1] = bg[1]; S.bgo[i * 3 + 2] = bg[2]; S.bgm[i] = 1; }
   }
 }
 const center = (r, s, col, bg = null, cov = 0.3) => text(r, Math.floor((COLS - s.length) / 2), s, col, bg, cov);
 const tag = (r, c, label, col) => text(r, clamp(c, 0, COLS - label.length - 2), ` ${label} `, BG, col, 0);
 function blank(r0, c0, r1, c1) {
-  r0 = Math.max(0, r0); c0 = Math.max(0, c0); r1 = Math.min(ROWS - 1, r1); c1 = Math.min(COLS - 1, c1);
+  r0 = Math.max(0, r0); c0 = Math.max(0, c0 + DX); r1 = Math.min(ROWS - 1, r1); c1 = Math.min(SC - 1, c1 + DX);
   for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-    const i = r * COLS + c;
+    const i = r * MAXC + c;
     S.ch[i] = 0; S.cov[i] = 0; S.bgm[i] = 0;
-    for (const y of [r * 2, r * 2 + 1]) { const j = (y * COLS + c) * 3; S.pix[j] = BG[0]; S.pix[j + 1] = BG[1]; S.pix[j + 2] = BG[2]; }
+    for (const y of [r * 2, r * 2 + 1]) { const j = (y * MAXC + c) * 3; S.pix[j] = BG[0]; S.pix[j + 1] = BG[1]; S.pix[j + 2] = BG[2]; }
   }
 }
 function box(r0, c0, r1, c1, col, title = null, tcol = null, fill = true) {
@@ -139,7 +145,8 @@ function bar(r, c, w, p, col, track = MUTED) {
     else put(r, c + i, '─', track, 0.05);
   }
 }
-function ticks(col) {
+function ticks(col) { full(() => ticksAt(col)); }
+function ticksAt(col) {
   const R = ROWS - 1, C = COLS - 1;
   for (const [r, c, a, b, v] of [[0, 1, '┏', 1, 1], [0, C - 1, '┓', -1, 1], [R, 1, '┗', 1, -1], [R, C - 1, '┛', -1, -1]]) {
     put(r, c, a, col, 0.2);
@@ -149,12 +156,14 @@ function ticks(col) {
 }
 // pixel layer: y in half rows (0..2*ROWS-1)
 function pixSet(y, x, col) {
-  if (y < 0 || y >= ROWS * 2 || x < 0 || x >= COLS) return;
-  const j = (y * COLS + x) * 3; S.pix[j] = col[0]; S.pix[j + 1] = col[1]; S.pix[j + 2] = col[2];
+  x += DX;
+  if (y < 0 || y >= ROWS * 2 || x < 0 || x >= SC) return;
+  const j = (y * MAXC + x) * 3; S.pix[j] = col[0]; S.pix[j + 1] = col[1]; S.pix[j + 2] = col[2];
 }
 function pixMix(y, x, col, k) {
-  if (y < 0 || y >= ROWS * 2 || x < 0 || x >= COLS) return;
-  const j = (y * COLS + x) * 3;
+  x += DX;
+  if (y < 0 || y >= ROWS * 2 || x < 0 || x >= SC) return;
+  const j = (y * MAXC + x) * 3;
   S.pix[j] += (col[0] - S.pix[j]) * k; S.pix[j + 1] += (col[1] - S.pix[j + 1]) * k; S.pix[j + 2] += (col[2] - S.pix[j + 2]) * k;
 }
 function cellMix(r, c, col, k) { pixMix(r * 2, c, col, k); pixMix(r * 2 + 1, c, col, k); }
@@ -206,44 +215,44 @@ function bigText(s, r0, c0, k, col, data = 0, dcol = BRED) {
 const bigCenter = (s, r0, k, col, data = 0, dcol = BRED, dx = 0) => bigText(s, r0, Math.floor((COLS - bigSize(s, k).w) / 2) + dx, k, col, data, dcol);
 
 // ---------------------------------------------------------------- compose + display
-const tFgD = new Float32Array(NC * 4), tTopD = new Float32Array(NC * 4), tBotD = new Float32Array(NC * 4);
-const _src = new Float32Array(NC * 3), _tmp = new Float32Array(NC * 3);
+const tFgD = new Float32Array(SNC * 4), tTopD = new Float32Array(SNC * 4), tBotD = new Float32Array(SNC * 4);
+const _src = new Float32Array(SNC * 3), _tmp = new Float32Array(SNC * 3);
 function boxH(a, out, rad) {
   const n = 2 * rad + 1;
   for (let r = 0; r < ROWS; r++) for (let ch = 0; ch < 3; ch++) {
     let sum = 0;
-    for (let c = -rad; c <= rad; c++) if (c >= 0 && c < COLS) sum += a[(r * COLS + c) * 3 + ch];
-    for (let c = 0; c < COLS; c++) {
-      out[(r * COLS + c) * 3 + ch] = sum / n;
+    for (let c = -rad; c <= rad; c++) if (c >= 0 && c < SC) sum += a[(r * MAXC + c) * 3 + ch];
+    for (let c = 0; c < SC; c++) {
+      out[(r * MAXC + c) * 3 + ch] = sum / n;
       const add = c + rad + 1, sub = c - rad;
-      if (add < COLS) sum += a[(r * COLS + add) * 3 + ch];
-      if (sub >= 0) sum -= a[(r * COLS + sub) * 3 + ch];
+      if (add < SC) sum += a[(r * MAXC + add) * 3 + ch];
+      if (sub >= 0) sum -= a[(r * MAXC + sub) * 3 + ch];
     }
   }
 }
 function boxV(a, out, rad) {
   const n = 2 * rad + 1;
-  for (let c = 0; c < COLS; c++) for (let ch = 0; ch < 3; ch++) {
+  for (let c = 0; c < SC; c++) for (let ch = 0; ch < 3; ch++) {
     let sum = 0;
-    for (let r = -rad; r <= rad; r++) if (r >= 0 && r < ROWS) sum += a[(r * COLS + c) * 3 + ch];
+    for (let r = -rad; r <= rad; r++) if (r >= 0 && r < ROWS) sum += a[(r * MAXC + c) * 3 + ch];
     for (let r = 0; r < ROWS; r++) {
-      out[(r * COLS + c) * 3 + ch] = sum / n;
+      out[(r * MAXC + c) * 3 + ch] = sum / n;
       const add = r + rad + 1, sub = r - rad;
-      if (add < ROWS) sum += a[(add * COLS + c) * 3 + ch];
-      if (sub >= 0) sum -= a[(sub * COLS + c) * 3 + ch];
+      if (add < ROWS) sum += a[(add * MAXC + c) * 3 + ch];
+      if (sub >= 0) sum -= a[(sub * MAXC + c) * 3 + ch];
     }
   }
 }
 function compose() {
   const { ch, fg, cov, pix, bgo, bgm } = S;
-  for (let i = 0; i < NC; i++) {
+  for (let i = 0; i < SNC; i++) {
     const cv = cov[i], bm = bgm[i] ? 0.45 : 0;
     for (let k = 0; k < 3; k++) _src[i * 3 + k] = fg[i * 3 + k] * cv + bgo[i * 3 + k] * bm;
   }
   for (let it = 0; it < 2; it++) { boxH(_src, _tmp, 4); boxV(_tmp, _src, 2); }
   const gw = S.glow / 255;
-  for (let i = 0; i < NC; i++) {
-    const r = (i / COLS) | 0, c = i - r * COLS, jt = ((2 * r) * COLS + c) * 3, jb = ((2 * r + 1) * COLS + c) * 3, o = i * 4;
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < SC; c++) {
+    const i = r * MAXC + c, jt = ((2 * r) * MAXC + c) * 3, jb = ((2 * r + 1) * MAXC + c) * 3, o = i * 4;
     for (let k = 0; k < 3; k++) {
       const g = _src[i * 3 + k] * gw;
       let top = pix[jt + k] / 255 + g, bot = pix[jb + k] / 255 + g;
@@ -258,18 +267,18 @@ function compose() {
 let display, dispScene, dispCam, composer, bloomPass, atlas, texFg, texTop, texBot;
 function buildDisplay() {
   atlas = buildAtlas();
-  const mk = d => { const t = new THREE.DataTexture(d, COLS, ROWS, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t; };
+  const mk = d => { const t = new THREE.DataTexture(d, MAXC, ROWS, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t; };
   texFg = mk(tFgD); texTop = mk(tTopD); texBot = mk(tBotD);
   const mat = new THREE.ShaderMaterial({
     uniforms: { tFg: { value: texFg }, tTop: { value: texTop }, tBot: { value: texBot }, tAtlas: { value: atlas.tex },
-      grid: { value: new THREE.Vector2(COLS, ROWS) }, agrid: { value: new THREE.Vector2(ACOLS, atlas.arows) } },
+      grid: { value: new THREE.Vector2(MC, ROWS) }, tgrid: { value: new THREE.Vector2(MAXC, ROWS) }, agrid: { value: new THREE.Vector2(ACOLS, atlas.arows) } },
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `
-      uniform sampler2D tFg, tTop, tBot, tAtlas; uniform vec2 grid, agrid; varying vec2 vUv;
+      uniform sampler2D tFg, tTop, tBot, tAtlas; uniform vec2 grid, tgrid, agrid; varying vec2 vUv;
       void main(){
         vec2 g = vec2(vUv.x * grid.x, (1.0 - vUv.y) * grid.y);
         vec2 cell = min(floor(g), grid - 1.0); vec2 f = g - cell;
-        vec2 tuv = (cell + 0.5) / grid;
+        vec2 tuv = (cell + 0.5) / tgrid;
         vec4 fg = texture(tFg, tuv); vec3 top = texture(tTop, tuv).rgb; vec3 bot = texture(tBot, tuv).rgb;
         float idx = floor(fg.a + 0.5); vec3 col;
         if (idx < 0.5) col = f.y < 0.5 ? top : bot;
@@ -303,8 +312,12 @@ function buildDisplay() {
   composer.addPass(new THREE.OutputPass());
 }
 function fitDisplay() {
-  const cw = Math.min(innerWidth / COLS, innerHeight / (2 * ROWS));
-  display.scale.set(COLS * cw / innerWidth, 2 * ROWS * cw / innerHeight, 1);
+  // wider windows get more columns (up to 32:9); maps and panels stay MC wide, centred
+  SC = clamp(Math.floor(innerWidth * 2 * ROWS / innerHeight), MC, MAXC);
+  LX = DX = Math.floor((SC - MC) / 2);
+  display.material.uniforms.grid.value.set(SC, ROWS);
+  const cw = Math.min(innerWidth / SC, innerHeight / (2 * ROWS));
+  display.scale.set(SC * cw / innerWidth, 2 * ROWS * cw / innerHeight, 1);
   composer.setSize(innerWidth, innerHeight);
   composer.setPixelRatio(Math.min(devicePixelRatio, 2));
 }
@@ -328,11 +341,11 @@ function bfsFrom(street, start) {
   let h = 0, t = 0;
   dist[start] = 0; q[t++] = start;
   while (h < t) {
-    const i = q[h++], r = (i / COLS) | 0, c = i - r * COLS;
+    const i = q[h++], r = (i / MC) | 0, c = i - r * MC;
     for (const [dr, dc] of DIRS) {
       const rr = r + dr, cc = c + dc;
-      if (rr < 0 || rr >= ROWS || cc < 0 || cc >= COLS) continue;
-      const j = rr * COLS + cc;
+      if (rr < 0 || rr >= ROWS || cc < 0 || cc >= MC) continue;
+      const j = rr * MC + cc;
       if (street[j] && dist[j] < 0) { dist[j] = dist[i] + 1; q[t++] = j; }
     }
   }
@@ -373,11 +386,11 @@ function genMap(n) {
     if (ends.some(([a, b]) => deg(a, b) < 2) || !connected()) A[i][j] = true; else removed++;
   }
   const street = new Uint8Array(NC);
-  for (let i = 0; i < H; i++) for (let j = 0; j < W - 1; j++) if (hs[i][j]) for (let c = cols[j]; c <= cols[j + 1]; c++) street[rows[i] * COLS + c] = 1;
-  for (let i = 0; i < H - 1; i++) for (let j = 0; j < W; j++) if (vs[i][j]) for (let r = rows[i]; r <= rows[i + 1]; r++) street[r * COLS + cols[j]] = 1;
+  for (let i = 0; i < H; i++) for (let j = 0; j < W - 1; j++) if (hs[i][j]) for (let c = cols[j]; c <= cols[j + 1]; c++) street[rows[i] * MC + c] = 1;
+  for (let i = 0; i < H - 1; i++) for (let j = 0; j < W; j++) if (vs[i][j]) for (let r = rows[i]; r <= rows[i + 1]; r++) street[r * MC + cols[j]] = 1;
   const dock = { r0: rows[di] + 1, r1: rows[di + 1] - 1, c0: cols[dj] + 1, c1: cols[dj + 1] - 1 };
   const inDock = (r, c) => r >= dock.r0 - 1 && r <= dock.r1 + 1 && c >= dock.c0 - 1 && c <= dock.c1 + 1;
-  const isS = (r, c) => r >= 0 && r < ROWS && c >= 0 && c < COLS && street[r * COLS + c] === 1;
+  const isS = (r, c) => r >= 0 && r < ROWS && c >= 0 && c < MC && street[r * MC + c] === 1;
   // dead-end alleys
   const stubs = [];
   for (let tries = 0; tries < 300 && stubs.length < 5; tries++) {
@@ -403,26 +416,26 @@ function genMap(n) {
       }
       if (cells.length < 3) continue;
     }
-    for (const [a, b] of cells) street[a * COLS + b] = 1;
+    for (const [a, b] of cells) street[a * MC + b] = 1;
     stubs.push(cells.at(-1));
   }
-  const nbCount = i => { const r = (i / COLS) | 0, c = i - r * COLS; let k = 0; for (const [dr, dc] of DIRS) if (isS(r + dr, c + dc)) k++; return k; };
+  const nbCount = i => { const r = (i / MC) | 0, c = i - r * MC; let k = 0; for (const [dr, dc] of DIRS) if (isS(r + dr, c + dc)) k++; return k; };
   const corners = [[rows[0], cols[0]], [rows[0], cols[W - 1]], [rows[H - 1], cols[W - 1]], [rows[H - 1], cols[0]]];
   const [er, ec] = corners[(n - 1) % 4];
-  const entry = er * COLS + ec;
+  const entry = er * MC + ec;
   const distE = bfsFrom(street, entry);
-  const launch = rows[di] * COLS + cols[dj] + Math.floor((cols[dj + 1] - cols[dj]) / 2);
+  const launch = rows[di] * MC + cols[dj] + Math.floor((cols[dj + 1] - cols[dj]) / 2);
   const junctions = [];
   for (let i = 0; i < NC; i++) if (street[i] && nbCount(i) >= 3) junctions.push(i);
-  let evidence = stubs.length ? stubs.map(([a, b]) => a * COLS + b).sort((a, b) => distE[b] - distE[a])[0] : junctions.sort((a, b) => distE[b] - distE[a])[0];
-  const pickJ = pred => { const L = junctions.filter(i => pred((i / COLS) | 0, i % COLS) && distE[i] > 25 && i !== evidence); return L.length ? L[Math.floor(rng() * L.length)] : junctions[Math.floor(rng() * junctions.length)]; };
+  let evidence = stubs.length ? stubs.map(([a, b]) => a * MC + b).sort((a, b) => distE[b] - distE[a])[0] : junctions.sort((a, b) => distE[b] - distE[a])[0];
+  const pickJ = pred => { const L = junctions.filter(i => pred((i / MC) | 0, i % MC) && distE[i] > 25 && i !== evidence); return L.length ? L[Math.floor(rng() * L.length)] : junctions[Math.floor(rng() * junctions.length)]; };
   const emps = [pickJ((r, c) => c < 70 && r > 8 && r < 36), pickJ((r, c) => c > 90 && r > 8 && r < 36)];
   const rowSet = new Set(rows), colSet = new Set(cols);
   const shards = [], shardCh = new Map();
-  const lr = (launch / COLS) | 0, lc = launch % COLS;
+  const lr = (launch / MC) | 0, lc = launch % MC;
   for (let i = 0; i < NC; i++) {
     if (!street[i]) continue;
-    const r = (i / COLS) | 0, c = i - r * COLS;
+    const r = (i / MC) | 0, c = i - r * MC;
     let take;
     if (rowSet.has(r)) take = c % 6 === 2;
     else if (colSet.has(c)) take = r % 3 === 1;
@@ -443,47 +456,47 @@ function genMap(n) {
   for (let i = 0; i < H - 1; i++) for (let i2 = i + 1; i2 <= Math.min(i + 2, H - 1); i2++)
     for (let j = 0; j < W - 1; j++) for (let j2 = j + 1; j2 <= Math.min(j + 2, W - 1); j2++) {
       const L = [];
-      for (let c = cols[j]; c < cols[j2]; c++) L.push(rows[i] * COLS + c);
-      for (let r = rows[i]; r < rows[i2]; r++) L.push(r * COLS + cols[j2]);
-      for (let c = cols[j2]; c > cols[j]; c--) L.push(rows[i2] * COLS + c);
-      for (let r = rows[i2]; r > rows[i]; r--) L.push(r * COLS + cols[j]);
+      for (let c = cols[j]; c < cols[j2]; c++) L.push(rows[i] * MC + c);
+      for (let r = rows[i]; r < rows[i2]; r++) L.push(r * MC + cols[j2]);
+      for (let c = cols[j2]; c > cols[j]; c--) L.push(rows[i2] * MC + c);
+      for (let r = rows[i2]; r > rows[i]; r--) L.push(r * MC + cols[j]);
       if (L.every(x => street[x]) && !L.some(x => distE[x] >= 0 && distE[x] < 12)) loops.push(L);
     }
   // the map picture
   const pix = new Float32Array(NC * 2 * 3), label = new Int32Array(NC).fill(-1);
-  const setp = (y, x, col) => { const j = (y * COLS + x) * 3; pix[j] = col[0]; pix[j + 1] = col[1]; pix[j + 2] = col[2]; };
-  for (let y = 0; y < ROWS * 2; y++) for (let x = 0; x < COLS; x++) setp(y, x, BG);
+  const setp = (y, x, col) => { const j = (y * MC + x) * 3; pix[j] = col[0]; pix[j + 1] = col[1]; pix[j + 2] = col[2]; };
+  for (let y = 0; y < ROWS * 2; y++) for (let x = 0; x < MC; x++) setp(y, x, BG);
   const inArea = (r, c) => r >= MAP_R0 && r <= MAP_R1 && c >= MAP_C0 && c <= MAP_C1;
   let nb = 0; const neon = [];
   for (let i = 0; i < NC; i++) {
-    const r = (i / COLS) | 0, c = i - r * COLS;
+    const r = (i / MC) | 0, c = i - r * MC;
     if (!inArea(r, c) || street[i] || label[i] >= 0) continue;
     const q = [i]; label[i] = nb; const cells = [];
     while (q.length) {
       const k = q.pop(); cells.push(k);
-      const rr = (k / COLS) | 0, cc = k - rr * COLS;
-      for (const [dr, dc] of DIRS) { const a = rr + dr, b = cc + dc, j = a * COLS + b; if (inArea(a, b) && !street[j] && label[j] < 0) { label[j] = nb; q.push(j); } }
+      const rr = (k / MC) | 0, cc = k - rr * MC;
+      for (const [dr, dc] of DIRS) { const a = rr + dr, b = cc + dc, j = a * MC + b; if (inArea(a, b) && !street[j] && label[j] < 0) { label[j] = nb; q.push(j); } }
     }
-    const isDock = inDock((cells[0] / COLS) | 0, cells[0] % COLS) && cells.some(k => { const a = (k / COLS) | 0, b = k % COLS; return a >= dock.r0 && a <= dock.r1 && b >= dock.c0 && b <= dock.c1; });
+    const isDock = inDock((cells[0] / MC) | 0, cells[0] % MC) && cells.some(k => { const a = (k / MC) | 0, b = k % MC; return a >= dock.r0 && a <= dock.r1 && b >= dock.c0 && b <= dock.c1; });
     const u = 0.06 + rng() * 0.07, base = isDock ? mixc(BG, RED, 0.1) : mixc(BG, GREEN, u), edge = isDock ? mixc(BG, RED, 0.04) : mixc(BG, GREEN, u * 0.35);
     for (const k of cells) {
-      const a = (k / COLS) | 0, b = k % COLS;
+      const a = (k / MC) | 0, b = k % MC;
       const side = isS(a, b - 1) || isS(a, b + 1);
       setp(a * 2, b, side || isS(a - 1, b) ? edge : base);
       setp(a * 2 + 1, b, side || isS(a + 1, b) ? edge : base);
     }
     for (let d = 0; d < 3 && cells.length > 12; d++) {
-      const k = cells[Math.floor(rng() * cells.length)], a = (k / COLS) | 0, b = k % COLS;
-      for (let y = a * 2; y < a * 2 + 2; y++) for (let x = b; x < b + 3; x++) if (label[((y >> 1) * COLS + x)] === nb && !(isS(y >> 1, x - 1) || isS(y >> 1, x + 1))) setp(y, x, mixc(BG, GREEN, 0.2));
+      const k = cells[Math.floor(rng() * cells.length)], a = (k / MC) | 0, b = k % MC;
+      for (let y = a * 2; y < a * 2 + 2; y++) for (let x = b; x < b + 3; x++) if (label[((y >> 1) * MC + x)] === nb && !(isS(y >> 1, x - 1) || isS(y >> 1, x + 1))) setp(y, x, mixc(BG, GREEN, 0.2));
     }
     if (!isDock && cells.length > 30 && rng() < 0.45) {
-      const k = cells[Math.floor(rng() * cells.length)], a = (k / COLS) | 0, b = k % COLS, len = ri(2, 4), col = rng() < 0.5 ? RED : GREEN;
-      for (let t = 0; t < len; t++) if (label[(a * COLS + b + t)] === nb) neon.push({ r: a, c: b + t, ch: KATA[Math.floor(rng() * KATA.length)], col, ph: rng() * 10 });
+      const k = cells[Math.floor(rng() * cells.length)], a = (k / MC) | 0, b = k % MC, len = ri(2, 4), col = rng() < 0.5 ? RED : GREEN;
+      for (let t = 0; t < len; t++) if (label[(a * MC + b + t)] === nb) neon.push({ r: a, c: b + t, ch: KATA[Math.floor(rng() * KATA.length)], col, ph: rng() * 10 });
     }
     nb++;
   }
-  for (let i = 0; i < NC; i++) if (street[i]) { const r = (i / COLS) | 0, c = i - r * COLS; setp(r * 2, c, shade(BG, 0.72)); setp(r * 2 + 1, c, shade(BG, 0.72)); }
-  for (let y = 0; y < ROWS * 2; y++) for (let x = 0; x < COLS; x++) if (street[(y >> 1) * COLS + x]) { const j = (y * COLS + x) * 3; pix[j] = BG[0] * 0.72; pix[j + 1] = BG[1] * 0.72; pix[j + 2] = BG[2] * 0.72; }
+  for (let i = 0; i < NC; i++) if (street[i]) { const r = (i / MC) | 0, c = i - r * MC; setp(r * 2, c, shade(BG, 0.72)); setp(r * 2 + 1, c, shade(BG, 0.72)); }
+  for (let y = 0; y < ROWS * 2; y++) for (let x = 0; x < MC; x++) if (street[(y >> 1) * MC + x]) { const j = (y * MC + x) * 3; pix[j] = BG[0] * 0.72; pix[j + 1] = BG[1] * 0.72; pix[j + 2] = BG[2] * 0.72; }
   const M = { n, street, rows, cols, entry, launch, dock, emps, evidence, shards, shardCh, roofs, loops, pix, junctions, neon, distE, isS };
   MAPS.set(n, M);
   return M;
@@ -491,7 +504,7 @@ function genMap(n) {
 
 // radar sweep angles around the map centre (screen space: rows are 2 units tall)
 const ANG = new Float32Array(NC);
-for (let i = 0; i < NC; i++) { const r = (i / COLS) | 0, c = i - r * COLS; ANG[i] = Math.atan2(-(r - 22) * 2, c - 79.5); }
+for (let i = 0; i < NC; i++) { const r = (i / MC) | 0, c = i - r * MC; ANG[i] = Math.atan2(-(r - 22) * 2, c - 79.5); }
 
 // ---------------------------------------------------------------- drones
 const TYPES = {
@@ -522,8 +535,8 @@ function makeWorld(n, demo = false) {
   };
   const rng = mulberry(n * 31 + 7);
   const loops = M.loops.slice().sort((a, b) => {
-    const da = Math.min(...a.map(x => Math.abs(((x / COLS) | 0) - ((M.evidence / COLS) | 0)) * 2 + Math.abs(x % COLS - M.evidence % COLS)));
-    const db = Math.min(...b.map(x => Math.abs(((x / COLS) | 0) - ((M.evidence / COLS) | 0)) * 2 + Math.abs(x % COLS - M.evidence % COLS)));
+    const da = Math.min(...a.map(x => Math.abs(((x / MC) | 0) - ((M.evidence / MC) | 0)) * 2 + Math.abs(x % MC - M.evidence % MC)));
+    const db = Math.min(...b.map(x => Math.abs(((x / MC) | 0) - ((M.evidence / MC) | 0)) * 2 + Math.abs(x % MC - M.evidence % MC)));
     return da - db;
   });
   const types = demo ? ['SWEEPER', 'SWEEPER', 'SWEEPER', 'SPOTTER', 'SWEEPER'] : droneList(n);
@@ -549,14 +562,14 @@ function makeWorld(n, demo = false) {
   });
   return W;
 }
-function placeAt(e, i) { e.r = (i / COLS) | 0; e.c = i % COLS; e.nr = e.r; e.nc = e.c; e.p = 0; }
-function setNext(e, i) { if (i < 0) { e.nr = e.r; e.nc = e.c; return; } e.nr = (i / COLS) | 0; e.nc = i % COLS; }
-const cellOf = e => e.r * COLS + e.c;
+function placeAt(e, i) { e.r = (i / MC) | 0; e.c = i % MC; e.nr = e.r; e.nc = e.c; e.p = 0; }
+function setNext(e, i) { if (i < 0) { e.nr = e.r; e.nc = e.c; return; } e.nr = (i / MC) | 0; e.nc = i % MC; }
+const cellOf = e => e.r * MC + e.c;
 const posX = e => e.x ?? (e.c + (e.nc - e.c) * e.p);
 const posY = e => e.y ?? (e.r + (e.nr - e.r) * e.p);
 function neighbours(W, i) {
-  const r = (i / COLS) | 0, c = i - r * COLS, out = [];
-  for (const [dr, dc] of DIRS) if (W.M.isS(r + dr, c + dc)) out.push((r + dr) * COLS + c + dc);
+  const r = (i / MC) | 0, c = i - r * MC, out = [];
+  for (const [dr, dc] of DIRS) if (W.M.isS(r + dr, c + dc)) out.push((r + dr) * MC + c + dc);
   return out;
 }
 function field(W, i) {
@@ -573,8 +586,8 @@ function stepToward(W, d, target) {
   return best;
 }
 function wander(W, d, straight = 0.6) {
-  const here = cellOf(d), nb = neighbours(W, here), back = (d.r - d.dr) * COLS + (d.c - d.dc);
-  const fwd = (d.r + d.dr) * COLS + (d.c + d.dc);
+  const here = cellOf(d), nb = neighbours(W, here), back = (d.r - d.dr) * MC + (d.c - d.dc);
+  const fwd = (d.r + d.dr) * MC + (d.c + d.dc);
   if (nb.includes(fwd) && (nb.length <= 2 || random() < straight)) return fwd;
   const opts = nb.filter(j => j !== back);
   return opts.length ? opts[Math.floor(random() * opts.length)] : (nb[0] ?? -1);
@@ -595,19 +608,19 @@ function moveEnt(e, dt, choose) {
 function predict(W) {
   const { i, dr, dc } = W.intel;
   if (!dr && !dc) return i;
-  let r = (i / COLS) | 0, c = i % COLS, j = 0;
+  let r = (i / MC) | 0, c = i % MC, j = 0;
   for (let s = 0; s < 40; s++) {
     if (!W.M.isS(r + dr, c + dc)) break;
     r += dr; c += dc;
-    if (neighbours(W, r * COLS + c).length >= 3 && ++j >= 2) break;
+    if (neighbours(W, r * MC + c).length >= 3 && ++j >= 2) break;
   }
-  return r * COLS + c;
+  return r * MC + c;
 }
 function guardCell(W) {
   let best = W.M.launch, bc = -1;
   for (const j of W.M.junctions) {
-    const jr = (j / COLS) | 0, jc = j % COLS; let k = 0;
-    for (const s of W.M.shards) if (!W.taken[s] && Math.abs(((s / COLS) | 0) - jr) <= 5 && Math.abs(s % COLS - jc) <= 14) k++;
+    const jr = (j / MC) | 0, jc = j % MC; let k = 0;
+    for (const s of W.M.shards) if (!W.taken[s] && Math.abs(((s / MC) | 0) - jr) <= 5 && Math.abs(s % MC - jc) <= 14) k++;
     if (k > bc) { bc = k; best = j; }
   }
   return best;
@@ -704,7 +717,7 @@ function computeCones(W) {
       for (let t = 0.5; t < d.T.range; t += 0.5) {
         const c = Math.floor(x0 + ca * t), r = Math.floor(y0 - sa * t / 2);
         if (r < MAP_R0 || r > MAP_R1 || c < MAP_C0 || c > MAP_C1) break;
-        const i = r * COLS + c;
+        const i = r * MC + c;
         if (!over && !W.M.street[i]) break;
         mask[i] = d.id;
       }
@@ -756,7 +769,7 @@ function respawn() {
   R.onArrive = arrive;
   G.trace = 0; G.lockdown = false; G.seen = false; G.invuln = 2;
   W.intel.t = -1e9; W.trail.fill(-1e9);
-  const er = (W.M.entry / COLS) | 0, ec = W.M.entry % COLS;
+  const er = (W.M.entry / MC) | 0, ec = W.M.entry % MC;
   for (const d of W.drones) {
     d.cut = null;
     if (d.state === 'active' && d.type !== 'SPOTTER' && d.type !== 'SWEEPER' && Math.abs(d.r - er) * 2 + Math.abs(d.c - ec) < 24) { placeAt(d, W.M.launch); }
@@ -903,8 +916,8 @@ function update(dt) {
   }
   moveEnt(R, dt, () => {
     const open = d => d && W.M.isS(R.r + d[0], R.c + d[1]);
-    if (open(R.want)) { R.dr = R.want[0]; R.dc = R.want[1]; return (R.r + R.dr) * COLS + R.c + R.dc; }
-    if ((R.dr || R.dc) && open([R.dr, R.dc])) return (R.r + R.dr) * COLS + R.c + R.dc;
+    if (open(R.want)) { R.dr = R.want[0]; R.dc = R.want[1]; return (R.r + R.dr) * MC + R.c + R.dc; }
+    if ((R.dr || R.dc) && open([R.dr, R.dc])) return (R.r + R.dr) * MC + R.c + R.dc;
     return -1;
   });
   if (G.phase !== 'play') return;
@@ -1035,7 +1048,8 @@ function cityBeat(n) {
 // ---------------------------------------------------------------- 3D: the cast and the sets for cutscenes
 // Every set is a small diorama in `scene`, shown alone, rendered at quarter-cell resolution and
 // converted into the same block glyphs as everything else.
-const RTW = COLS * 2, RTH = ROWS * 2;
+let RTW = MC * 2;
+const RTH = ROWS * 2;
 let dioRT, dioBuf;
 const SETS = {};
 const col3 = c => new THREE.Color(c[0] / 255, c[1] / 255, c[2] / 255);
@@ -1422,7 +1436,9 @@ function buildSets() {
 }
 const BUST_CAM = [[0, 1.85, 3.9], [0, 1.7, 0], [0, 1.82, 3.5], [0, 1.7, 0]];
 let _lastDio = 0;
-function renderDiorama(f, t) {
+function renderDiorama(f, t) { full(() => renderDioramaFull(f, t)); }
+function renderDioramaFull(f, t) {
+  if (RTW !== SC * 2) { RTW = SC * 2; dioRT.setSize(RTW, RTH); dioBuf = new Uint8Array(RTW * RTH * 4); }
   const set = SETS[f.set ?? 'apartment'];
   const dt = Math.min(0.1, Math.max(0, T - _lastDio)); _lastDio = T;
   for (const s of Object.values(SETS)) s.g.visible = s === set;
@@ -1561,49 +1577,50 @@ const MUSIC = (() => {
 // ---------------------------------------------------------------- drawing: the world
 function drawWorld(W, opts = {}) {
   const M = W.M;
-  S.pix.set(M.pix);
+  if (SC > MC) full(drawSideCity);
+  for (let y = 0; y < ROWS * 2; y++) S.pix.set(M.pix.subarray(y * MC * 3, (y + 1) * MC * 3), (y * MAXC + DX) * 3);
   // radar sweep
   const sw = (T * 1.6) % (Math.PI * 2);
   for (let i = 0; i < NC; i++) {
     let d = sw - ANG[i]; d -= Math.floor(d / (Math.PI * 2)) * Math.PI * 2;
-    if (d < 1.0) { const r = (i / COLS) | 0, c = i - r * COLS; cellMix(r, c, GREEN, (1 - d) * (d < 0.03 ? 0.16 : 0.06)); }
+    if (d < 1.0) { const r = (i / MC) | 0, c = i - r * MC; cellMix(r, c, GREEN, (1 - d) * (d < 0.03 ? 0.16 : 0.06)); }
   }
   if (W.lastSweep !== undefined && sw < W.lastSweep && !W.demo && opts.ping) sound(1760, 0.25, 'sine', 1720, 0.02);
   W.lastSweep = sw;
   // cones
   for (let i = 0; i < NC; i++) {
-    if (W.coneR[i]) { const r = (i / COLS) | 0, c = i - r * COLS; for (const y of [r * 2, r * 2 + 1]) { const j = (y * COLS + c) * 3; S.pix[j] = S.pix[j] * 0.45 + RED[0] * 0.42; S.pix[j + 1] = S.pix[j + 1] * 0.45 + RED[1] * 0.42; S.pix[j + 2] = S.pix[j + 2] * 0.45 + RED[2] * 0.42; } }
-    else if (W.coneO[i]) { const r = (i / COLS) | 0, c = i - r * COLS; for (const y of [r * 2, r * 2 + 1]) { const j = (y * COLS + c) * 3; S.pix[j] = S.pix[j] * 0.45 + ORANGE[0] * 0.4; S.pix[j + 1] = S.pix[j + 1] * 0.45 + ORANGE[1] * 0.4; S.pix[j + 2] = S.pix[j + 2] * 0.45 + ORANGE[2] * 0.4; } }
+    if (W.coneR[i]) { const r = (i / MC) | 0, c = i - r * MC; for (const y of [r * 2, r * 2 + 1]) { const j = (y * MAXC + c + DX) * 3; S.pix[j] = S.pix[j] * 0.45 + RED[0] * 0.42; S.pix[j + 1] = S.pix[j + 1] * 0.45 + RED[1] * 0.42; S.pix[j + 2] = S.pix[j + 2] * 0.45 + RED[2] * 0.42; } }
+    else if (W.coneO[i]) { const r = (i / MC) | 0, c = i - r * MC; for (const y of [r * 2, r * 2 + 1]) { const j = (y * MAXC + c + DX) * 3; S.pix[j] = S.pix[j] * 0.45 + ORANGE[0] * 0.4; S.pix[j + 1] = S.pix[j + 1] * 0.45 + ORANGE[1] * 0.4; S.pix[j + 2] = S.pix[j + 2] * 0.45 + ORANGE[2] * 0.4; } }
   }
   // trail (what the HOUND follows)
   if (!W.demo) for (let i = 0; i < NC; i++) {
     const age = G.time - W.trail[i];
-    if (age < 6) { const r = (i / COLS) | 0; put(r, i - r * COLS, '·', shade(GREEN, 0.45 * (1 - age / 6)), 0.05); }
+    if (age < 6) { const r = (i / MC) | 0; put(r, i - r * MC, '·', shade(GREEN, 0.45 * (1 - age / 6)), 0.05); }
   }
   // neon signs
   for (const s of M.neon) if (Math.sin(T * 2 + s.ph) > -0.7) put(s.r, s.c, s.ch, shade(s.col, 0.4), 0.15);
   // shards
   for (const i of M.shards) if (!W.taken[i]) {
-    const r = (i / COLS) | 0, c = i - r * COLS, tw = ((i * 2654435761 + Math.floor(T * 2)) >>> 0) % 100 < 3;
+    const r = (i / MC) | 0, c = i - r * MC, tw = ((i * 2654435761 + Math.floor(T * 2)) >>> 0) % 100 < 3;
     put(r, c, M.shardCh.get(i), tw ? BGREEN : shade(GREEN, 0.75), tw ? 0.4 : 0.15);
   }
   // dock
   tag(M.dock.r0, M.dock.c0 + Math.max(0, Math.floor((M.dock.c1 - M.dock.c0 - 6) / 2)), 'DOCK', RED);
   // EMP nodes
   for (const i of W.emps) {
-    const r = (i / COLS) | 0, c = i - r * COLS, on = Math.sin(T * 6) > 0;
+    const r = (i / MC) | 0, c = i - r * MC, on = Math.sin(T * 6) > 0;
     put(r, c, '●', on ? BGREEN : GREEN, on ? 0.9 : 0.5);
     tag(r - 1, c - 2, 'EMP', on ? GREEN : shade(GREEN, 0.7));
   }
   // evidence
   if (!W.evidence && !W.demo) {
-    const i = M.evidence, r = (i / COLS) | 0, c = i - r * COLS, k = 0.5 + 0.5 * Math.sin(T * 5);
+    const i = M.evidence, r = (i / MC) | 0, c = i - r * MC, k = 0.5 + 0.5 * Math.sin(T * 5);
     put(r, c, '█', mixc(ORANGE, BORANGE, k), 0.7 + 0.3 * k);
     tag(r - 1, c - 5, 'EVIDENCE', ORANGE);
   }
   // uplink
   if (W.uplink >= 0) {
-    const r = (W.uplink / COLS) | 0, c = W.uplink % COLS, rad = (T * 10) % 8;
+    const r = (W.uplink / MC) | 0, c = W.uplink % MC, rad = (T * 10) % 8;
     for (let y = -5; y <= 5; y++) for (let x = -10; x <= 10; x++) { const d = Math.hypot(x, y * 2); if (Math.abs(d - rad) < 0.7) cellMix(r + y, c + x, BORANGE, 0.35 * (1 - rad / 8)); }
     put(r, c, '▲', BORANGE, 1);
     tag(r - 2, c - 4, 'UPLINK', ORANGE);
@@ -1626,6 +1643,29 @@ function drawWorld(W, opts = {}) {
     text(r - 1, c + 1, label, d.state === 'stalled' ? GREEN : d.type === 'CLEANER' ? ORANGE : shade(RED, 0.85), null, 0.1);
   }
 }
+// the city carries on past the map on wide screens: dim blocks fading toward the screen edges
+let sideCity = null, sideFor = 0;
+function drawSideCity() {
+  if (!sideCity || sideFor !== SC) {
+    sideFor = SC; sideCity = new Float32Array(MAXC * ROWS * 2 * 3);
+    const span = Math.max(1, LX), street = shade(BG, 0.72);
+    for (let y = 0; y < ROWS * 2; y++) for (let x = 0; x < SC; x++) {
+      if (x >= LX && x < LX + MC) continue;
+      const r = y >> 1, mx = x - LX, d = mx < 0 ? -mx : mx - MC + 1, fade = clamp(1 - d / (span + 4), 0, 1);
+      const br = Math.floor((r - 3) / 6), bc = Math.floor((mx + 1600) / 13);
+      const isStreet = r < 3 || r > 41 || (r - 3) % 6 === 0 || (mx + 1600) % 13 === 0;
+      const h = (((br * 73856093) ^ (bc * 19349663)) >>> 0) % 1000 / 1000;
+      const col = isStreet ? street : mixc(BG, GREEN, (0.04 + h * 0.06) * fade);
+      const lit = !isStreet && ((x * 7 + y * 13 + bc) % 23 === 0) && h > 0.4;
+      const c = lit ? mixc(BG, h > 0.85 ? RED : GREEN, 0.18 * fade) : col, j = (y * MAXC + x) * 3;
+      sideCity[j] = c[0]; sideCity[j + 1] = c[1]; sideCity[j + 2] = c[2];
+    }
+  }
+  for (let y = 0; y < ROWS * 2; y++) {
+    S.pix.set(sideCity.subarray(y * MAXC * 3, (y * MAXC + LX) * 3), y * MAXC * 3);
+    S.pix.set(sideCity.subarray((y * MAXC + LX + MC) * 3, (y * MAXC + SC) * 3), (y * MAXC + LX + MC) * 3);
+  }
+}
 function drawRunner() {
   const R = G.runner, r = Math.round(posY(R)), c = Math.round(posX(R));
   const blink = G.invuln > 0 && Math.sin(G.time * 30) < 0;
@@ -1644,7 +1684,8 @@ function drawRunner() {
   const tr = r - 2 < 3 ? r + 2 : r - 2, tc = clamp(c - Math.ceil((label.length + 2) / 2), 1, COLS - label.length - 3);
   tag(tr, tc, label, col);
 }
-function drawHUD(W) {
+function drawHUD(W) { full(() => drawHUDFull(W)); }
+function drawHUDFull(W) {
   ticks(shade(GREEN, 0.7));
   const story = G.mode === 'story';
   tag(1, 4, story ? `MAP ${pad2(W.n)} // ACT ${actOf(W.n)} ${ACT_NAMES[actOf(W.n) - 1]}` : `SECTOR ${W.n} // ${city(W.n)}`, RED);
@@ -1655,7 +1696,7 @@ function drawHUD(W) {
   const clock = FIXED_SEED ? '03:07:42' : new Date().toTimeString().slice(0, 8);
   text(ROWS - 2, 4, `${handle}@hex7`, shade(GREEN, 0.8));
   text(ROWS - 2, 4 + handle.length + 6, `// ${clock}`, DIM);
-  const tc = 58, tcol = G.lockdown ? (Math.sin(T * 12) > 0 ? BRED : RED) : G.trace > 60 ? ORANGE : GREEN;
+  const tc = Math.floor(COLS / 2) - 22, tcol = G.lockdown ? (Math.sin(T * 12) > 0 ? BRED : RED) : G.trace > 60 ? ORANGE : GREEN;
   text(ROWS - 2, tc, 'TRACE', tcol);
   bar(ROWS - 2, tc + 6, 30, G.trace / 100, tcol);
   text(ROWS - 2, tc + 37, `${String(Math.floor(G.trace)).padStart(3)}%`, tcol);
@@ -1665,7 +1706,7 @@ function drawHUD(W) {
   text(ROWS - 2, COLS - st.length - 4, st, W.uplink >= 0 ? BORANGE : GREEN);
   if (W.evidence) text(ROWS - 2, COLS - st.length - 4 + st.indexOf('EVIDENCE') + 9, 'YES', BORANGE, null, 0.4);
   if (G.hint) { const m = G.hint.msg; tag(ROWS - 4, Math.floor((COLS - m.length - 2) / 2), m, Math.sin(T * 4) > -0.6 ? ORANGE : BORANGE); }
-  for (const p of W.pops) text(p.r - Math.floor((1.2 - p.t) * 3), p.c, p.msg, p.col, null, 0.5);
+  for (const p of W.pops) text(p.r - Math.floor((1.2 - p.t) * 3), p.c + LX, p.msg, p.col, null, 0.5);
 }
 function drawGame() {
   if (G.phase === 'cut') return G.cut ? drawCut() : backdropRain(GREEN, 0.2);
@@ -1678,17 +1719,19 @@ function drawGame() {
     const msg = G.mode === 'story' ? `MAP ${pad2(W.n)} // JACK IN` : `SECTOR ${W.n} // ${city(W.n)}`;
     if (Math.sin(T * 10) > -0.5) bigCenter(msg, 18, 1, GREEN, 0.05, BGREEN);
   }
-  if (G.phase === 'caught') { const k = G.phaseT / 1.6; for (let i = 0; i < NC; i++) if (Math.random() < 0.02 * k) { const r = (i / COLS) | 0; cellMix(r, i - r * COLS, RED, 0.5); } }
+  if (G.phase === 'caught') full(() => { const k = G.phaseT / 1.6; for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (Math.random() < 0.02 * k) cellMix(r, c, RED, 0.5); });
 }
 
 // ---------------------------------------------------------------- drawing: cutscenes
-function backdropRain(col = GREEN, k = 0.25) {
+function backdropRain(col = GREEN, k = 0.25) { full(() => rainFull(col, k)); }
+function rainFull(col, k) {
   for (let c = 1; c < COLS; c += 3) {
     const sp = 6 + (c * 7) % 11, head = ((T * sp + c * 13) % (ROWS + 20)) - 10;
     for (let t = 0; t < 10; t++) { const r = Math.floor(head - t); if (r >= 0 && r < ROWS) put(r, c, DATA[(c * 7 + r * 3 + Math.floor(T * 4)) % DATA.length], shade(col, k * (1 - t / 10)), 0.06); }
   }
 }
-function skyline(seed, tint = GREEN, horizon = null) {
+function skyline(seed, tint = GREEN, horizon = null) { full(() => skylineFull(seed, tint, horizon)); }
+function skylineFull(seed, tint, horizon) {
   const rng = mulberry(seed);
   if (horizon) for (let y = 0; y < 60; y++) for (let x = 0; x < COLS; x++) pixMix(y, x, horizon, Math.max(0, (y - 20) / 50) * 0.35);
   let x = 0;
@@ -1699,7 +1742,8 @@ function skyline(seed, tint = GREEN, horizon = null) {
     x += w + Math.floor(rng() * 3);
   }
 }
-function dronesInSky(n, col, seed) {
+function dronesInSky(n, col, seed) { full(() => dronesFull(n, col, seed)); }
+function dronesFull(n, col, seed) {
   const rng = mulberry(seed);
   for (let k = 0; k < n; k++) {
     const r = 3 + Math.floor(rng() * 14), c = Math.floor((rng() * COLS + T * (3 + rng() * 6)) % COLS);
@@ -1791,7 +1835,7 @@ function drawCut() {
     if (f.art) renderDiorama({ ...f, set: 'bust', cam: null }, c.t); else backdropRain(f.red ? RED : GREEN, 0.16);
     const col = f.red ? RED : f.kind === 'file' ? ORANGE : f.kind === 'news' ? RED : GREEN;
     if (f.kind === 'news') {
-      for (let r of [3, ROWS - 4]) { text(r, 0, ' '.repeat(COLS), BG, RED, 0); const tick = `   ${sub(f.headline)} // CRG NEWS 24 // ${sub(f.headline)} // REWARD OFFERED //`; const off = Math.floor(T * 14) % tick.length; text(r, 0, (tick.repeat(4)).slice(off, off + COLS), BG, RED, 0); }
+      full(() => { for (let r of [3, ROWS - 4]) { text(r, 0, ' '.repeat(COLS), BG, RED, 0); const tick = `   ${sub(f.headline)} // CRG NEWS 24 // ${sub(f.headline)} // REWARD OFFERED //`; const off = Math.floor(T * 14) % tick.length; text(r, 0, (tick.repeat(6)).slice(off, off + COLS), BG, RED, 0); } });
       tag(6, 6, f.header, RED);
       const hs = sub(f.headline).toUpperCase();
       if (bigSize(hs, 1).w < COLS - 10) bigCenter(hs, 9, 1, FG, 0.04, BRED);
@@ -1815,14 +1859,15 @@ function drawCut() {
     typedLines(f, c.typed, ROWS - 8, 18, COLS - 36, 5);
   }
   // glitch at cuts
-  if (c.glitch > 0) {
+  if (c.glitch > 0) full(() => {
     const k = c.glitch / 0.4;
     for (let n = 0; n < 40 * k; n++) { const r = Math.floor(Math.random() * ROWS), c0 = Math.floor(Math.random() * COLS); for (let x = 0; x < 12; x++) put(r, c0 + x, rndChar(), Math.random() < 0.5 ? BRED : BGREEN, 0.5); }
-  }
+  });
   ticks(shade(GREEN, 0.7));
-  if (c.typed >= total) text(ROWS - 2, COLS - 30, 'SPACE ▶   X SKIP', Math.sin(T * 4) > 0 ? GREEN : shade(GREEN, 0.6));
-  else text(ROWS - 2, COLS - 30, 'SPACE ▶   X SKIP', shade(GREEN, 0.5));
-  text(ROWS - 2, 4, `${handle}@hex7`, shade(GREEN, 0.8));
+  full(() => {
+    text(ROWS - 2, COLS - 30, 'SPACE ▶   X SKIP', c.typed >= total ? (Math.sin(T * 4) > 0 ? GREEN : shade(GREEN, 0.6)) : shade(GREEN, 0.5));
+    text(ROWS - 2, 4, `${handle}@hex7`, shade(GREEN, 0.8));
+  });
 }
 
 // ---------------------------------------------------------------- title and end screens
@@ -1847,8 +1892,8 @@ function drawTitle(dt) {
   if (!demoWorld) demoWorld = makeWorld(1, true);
   stepDrones(demoWorld, dt); computeCones(demoWorld);
   drawWorld(demoWorld);
-  for (let i = 0; i < NC * 6; i++) S.pix[i] = S.pix[i] * 0.55 + BG[i % 3] * 0.45;
-  for (let i = 0; i < NC; i++) S.cov[i] *= 0.5;
+  for (let i = 0; i < SNC * 6; i++) S.pix[i] = S.pix[i] * 0.55 + BG[i % 3] * 0.45;
+  for (let i = 0; i < SNC; i++) S.cov[i] *= 0.5;
   ticks(shade(GREEN, 0.7));
   const j = Math.sin(T * 23) > 0.93 ? 1 : 0;
   blank(3, 18, 13, 141);
@@ -1884,11 +1929,13 @@ function drawTitle(dt) {
     drawBoard('story', 16, 68, 40);
     drawBoard('endless', 16, 112, 40);
   }
-  text(ROWS - 2, 4, `${handle}@hex7`, shade(GREEN, 0.8));
-  text(ROWS - 2, COLS - 34, 'ESC back to Game Vibes', DIM);
+  full(() => {
+    text(ROWS - 2, 4, `${handle}@hex7`, shade(GREEN, 0.8));
+    text(ROWS - 2, COLS - 34, 'ESC back to Game Vibes', DIM);
+  });
 }
 function drawOver() {
-  if (G.world) { drawWorld(G.world); for (let i = 0; i < NC * 6; i++) S.pix[i] = S.pix[i] * 0.45 + BG[i % 3] * 0.55; for (let i = 0; i < NC; i++) S.cov[i] *= 0.4; }
+  if (G.world) { drawWorld(G.world); for (let i = 0; i < SNC * 6; i++) S.pix[i] = S.pix[i] * 0.45 + BG[i % 3] * 0.55; for (let i = 0; i < SNC; i++) S.cov[i] *= 0.4; }
   else backdropRain(GREEN, 0.2);
   ticks(shade(GREEN, 0.7));
   const e = endInfo ?? { title: 'FLATLINED', lines: [], col: RED };
