@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HACKER-MAN</title>
+<meta name="description" content="Steal back the evidence while police drones hunt you">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--foreground); font-family: "JetBrainsMono Nerd Font", ui-monospace, monospace; }
+  canvas { display: block; }
+  #hud { display: none; }
+  .screen { position: fixed; inset: 0; display: none; place-items: center; text-align: center; pointer-events: none; }
+  .screen.show { display: grid; }
+  #title > div, #over > div { display: none; }
+  #paused, #help { background: color-mix(in srgb, var(--background) 55%, transparent); }
+  #paused > div, #help > div { padding: 24px 44px; background: var(--background); border: 1px solid var(--green); box-shadow: 0 0 24px color-mix(in srgb, var(--green) 35%, transparent); }
+  .screen button, .screen [data-click] { pointer-events: auto; }
+  .screen h1 { margin: 0 0 16px; font-size: 44px; letter-spacing: 6px; color: var(--background); background: var(--red); padding: 2px 14px; display: inline-block; }
+  .screen p { margin: 8px 0; font-size: 18px; }
+  .key { color: var(--green); }
+  .dim { color: color-mix(in srgb, var(--foreground) 55%, var(--background)); }
+  #help table { margin: 12px auto; border-spacing: 20px 6px; font-size: 18px; text-align: left; }
+</style>
+<!-- three.js 0.180 and its bloom passes, as one global THREE. -->
+<script src="../three.min.js"></script>
+</head>
+<body>
+<div id="hud"><span id="score">0</span><span class="dim">BEST <span id="best">—</span></span></div>
+
+<div id="title" class="screen show"><div>
+  <h1>HACKER-MAN</h1>
+  <p>Steal back the evidence while the police drones hunt you.</p>
+  <p><span class="key">Arrows</span> / <span class="key">WASD</span> / <span class="key">HJKL</span> to run · <span class="key">Space</span> to jack in</p>
+</div></div>
+
+<div id="paused" class="screen"><div>
+  <h1>PAUSED</h1>
+  <p>Press <span class="key">Esc</span> to resume</p>
+  <p class="leave">Press <span class="key">Q</span> to go back to Game Vibes</p>
+</div></div>
+
+<div id="over" class="screen"><div>
+  <h1 id="over-title">FLATLINED</h1>
+  <p id="over-detail"></p>
+  <p id="over-best" class="key"></p>
+</div></div>
+
+<div id="help" class="screen"><div>
+  <h1>CONTROLS</h1>
+  <table>
+    <tr><td class="key">Arrows / WASD / HJKL</td><td>Run (turns are held until the next junction)</td></tr>
+    <tr><td class="key">Space / Enter</td><td>Jack in · next frame in a cutscene</td></tr>
+    <tr><td class="key">X / Tab</td><td>Skip a cutscene</td></tr>
+    <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
+    <tr><td class="key">M</td><td>Sound on or off</td></tr>
+    <tr><td class="key">N</td><td>Music on or off</td></tr>
+    <tr><td class="key">T</td><td>Back to the title (end screen)</td></tr>
+    <tr><td class="key">?</td><td>This help</td></tr>
+  </table>
+  <p class="dim">Red cones see you; corners break their line of sight. Grab the orange EVIDENCE and 80% of the shards to open the UPLINK. EMP nodes stall drones: touch a stalled drone to capture it.</p>
+  <p class="dim">Press any key to close</p>
+</div></div>
+
+<script type="module">
+
+// =============================================================================
+// SETTINGS — HACKER-MAN uses the Netrunner palette only, whatever the desktop theme.
+// =============================================================================
+const NAME = 'hacker-man';
+const PALETTE = {
+  mode: 'dark',
+  background: '#1a1d20', foreground: '#dfe4e6', accent: '#4cc26a', muted: '#3a4146',
+  red: '#f0524a', green: '#4cc26a', yellow: '#ffb454', blue: '#82dd97', magenta: '#ff7a72', cyan: '#82dd97', orange: '#ff8a1a',
+};
+const BEST_IS = 'higher';
+const formatScore = value => Math.floor(value).toLocaleString();
+const KEY_REPEAT = false;
+
