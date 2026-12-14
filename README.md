@@ -2,6 +2,12 @@
 
 A story-driven maze chase with stealth, rendered in block ASCII. You're a hacker who found the city's corruption ledger; now police drones hunt you across 20 maps while you recover the evidence to clear your name. Beat the story to unlock endless mode.
 
+![Gameplay: drones sweep the district with red scan cones](docs/screenshots/gameplay.png)
+
+| | |
+| --- | --- |
+| ![Cutscene: the alley](docs/screenshots/cutscene-alley.png) | ![Cutscene: under the bridge](docs/screenshots/cutscene-bridge.png) |
+
 Built with three.js as a single `index.html`, for [Omarchy](https://omarchy.org)'s Game Vibes.
 
 ## Install (Omarchy)
