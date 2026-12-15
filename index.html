@@ -988,7 +988,7 @@ function computeCones(W) {
 const G = { time: 0, phase: 'cut', mode: 'story', world: null, run: null, cut: null, hint: null, map: 1, jack: 3, mapScore: 0,
   trace: 0, lockdown: false, empUntil: 0, seen: false, lastSeen: -1e9, ghostStreak: 0, invuln: 0, phaseT: 0, nextLife: 10000, extracted: false };
 let T = 0, pendingMode = 'new', menuSel = 1, endInfo = null, demoWorld = null;
-let handle = saved.get('handle', 'netrunner');
+let handle = saved.get('handle', 'netrunner'), editing = false;
 const mem = {};
 const persist = (k, v) => { mem[k] = v; if (!FIXED_SEED) saved.set(k, v); };
 const hints = new Set(saved.get('hints', []));
@@ -1740,21 +1740,26 @@ function renderDioramaFull(f, t) {
 // spotted = filter opens and the arpeggio comes in; lockdown = double-time drums and a detuned
 // alarm lead; during an EMP everything slows and drops in pitch. N toggles the music.
 const MUSIC = (() => {
-  let ctx = null, master, padF, bassF, arpBus, verbIn, nextT = 0, step = 0;
+  let ctx = null, master, padF, bassF, arpBus, verbIn, duck, dly, nextT = 0, step = 0;
   let on = saved.get('music', true), mode = 'title', slow = 0;
-  const SPB = 60 / 100 / 4;                                   // one 16th note
-  const CHORDS = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
+  const VOL = 1.5;                                              // the voices are quiet: this brings the mix up to about the sound effects
+  let spb = 60 / 100 / 4;                                    // one 16th note at the current tempo
+  const BPM = { title: 128, cut: 92, hidden: 136, spotted: 146, lockdown: 152 };
+  const CALM = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];       // Am F C G
+  const CHASE = [[57, 60, 64], [53, 57, 60], [50, 53, 57], [52, 56, 59]];      // Am F Dm E: the E pulls back to Am
   const LEVELS = {
-    title: { pad: 0.9, bass: 0.8, arp: 0.55, drums: 0.6, chip: 0.5, alarm: 0, cut: 1500 },
+    title: { pad: 0.8, bass: 0.9, arp: 0.6, drums: 0.75, chip: 0, alarm: 0, cut: 1400, chase: 1 },
     cut: { pad: 0.8, bass: 0.35, arp: 0, drums: 0, chip: 0, alarm: 0, cut: 650 },
-    hidden: { pad: 0.75, bass: 1, arp: 0, drums: 0.5, chip: 0.25, alarm: 0, cut: 700 },
-    spotted: { pad: 1, bass: 1, arp: 1, drums: 1, chip: 0.5, alarm: 0, cut: 2600 },
-    lockdown: { pad: 1, bass: 1, arp: 1, drums: 1.1, chip: 0.7, alarm: 1, cut: 4200 },
+    hidden: { pad: 0.6, bass: 1, arp: 0.45, drums: 0.9, chip: 0, alarm: 0, cut: 900, chase: 1 },
+    spotted: { pad: 0.8, bass: 1.05, arp: 1, drums: 1, chip: 0.4, alarm: 0, cut: 2600, chase: 2 },
+    lockdown: { pad: 0.9, bass: 1.1, arp: 1, drums: 1.1, chip: 0, alarm: 1, cut: 4200, chase: 3 },
   };
   const hz = m => 440 * Math.pow(2, (m - 69) / 12);
   function init() {
     ctx = _audio;
-    master = ctx.createGain(); master.gain.value = 0; master.connect(ctx.destination);
+    master = ctx.createGain(); master.gain.value = 0;
+    const lim = ctx.createDynamicsCompressor(); lim.threshold.value = -18; lim.knee.value = 6; lim.ratio.value = 12; lim.attack.value = 0.005; lim.release.value = 0.2;
+    master.connect(lim).connect(ctx.destination);
     const verb = ctx.createConvolver(), len = Math.floor(ctx.sampleRate * 2.2), ir = ctx.createBuffer(2, len, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3); }
     verb.buffer = ir;
@@ -1762,11 +1767,12 @@ const MUSIC = (() => {
     verb.connect(vg).connect(master);
     verbIn = verb;
     padF = ctx.createBiquadFilter(); padF.type = 'lowpass'; padF.frequency.value = 800; padF.Q.value = 3;
-    padF.connect(master); padF.connect(verbIn);
-    bassF = ctx.createBiquadFilter(); bassF.type = 'lowpass'; bassF.frequency.value = 500; bassF.Q.value = 6; bassF.connect(master);
+    duck = ctx.createGain(); duck.connect(master);
+    padF.connect(duck); padF.connect(verbIn);
+    bassF = ctx.createBiquadFilter(); bassF.type = 'lowpass'; bassF.frequency.value = 500; bassF.Q.value = 6; bassF.connect(duck);
     arpBus = ctx.createGain(); arpBus.connect(master);
     const delay = ctx.createDelay(1), fb = ctx.createGain(), wet = ctx.createGain();
-    delay.delayTime.value = SPB * 3; fb.gain.value = 0.38; wet.gain.value = 0.45;
+    dly = delay; delay.delayTime.value = spb * 3; fb.gain.value = 0.38; wet.gain.value = 0.45;
     arpBus.connect(delay); delay.connect(fb).connect(delay); delay.connect(wet).connect(master); wet.connect(verbIn);
   }
   function voice(type, freq, t, dur, vol, dest, { attack = 0.005, detune = 0 } = {}) {
@@ -1786,25 +1792,124 @@ const MUSIC = (() => {
     g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     s.connect(f).connect(g).connect(dest); s.start(t);
   }
+  function kick(t, vol) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(160, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.16);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    o.connect(g).connect(master); o.start(t); o.stop(t + 0.26);
+  }
+  function pump(t, depth) {                                   // pads and bass duck under the kick
+    duck.gain.setValueAtTime(1 - depth, t); duck.gain.linearRampToValueAtTime(1, t + spb * 3);
+  }
+  function pluck(freq, t, dur, vol, bright) {                 // plucked saw bass with a closing filter
+    const o = ctx.createOscillator(), o2 = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    o.type = 'sawtooth'; o2.type = 'square'; o.frequency.value = freq; o2.frequency.value = freq / 2;
+    o.detune.value = o2.detune.value = -slow * 500;
+    f.type = 'lowpass'; f.Q.value = 7; f.frequency.setValueAtTime(bright, t); f.frequency.exponentialRampToValueAtTime(160, t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const og = ctx.createGain(); og.gain.value = 0.5; o2.connect(og).connect(f);
+    o.connect(f).connect(g).connect(duck); o.start(t); o2.start(t); o.stop(t + dur + 0.02); o2.stop(t + dur + 0.02);
+  }
+  function riser(t, dur, vol) {
+    const n = Math.ceil(ctx.sampleRate * dur), b = ctx.createBuffer(1, n, ctx.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    const sN = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    sN.buffer = b; f.type = 'bandpass'; f.Q.value = 4; f.frequency.setValueAtTime(400, t); f.frequency.exponentialRampToValueAtTime(7000, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + dur * 0.95); g.gain.linearRampToValueAtTime(0, t + dur);
+    sN.connect(f).connect(g).connect(master); sN.connect(f).connect(verbIn); sN.start(t);
+  }
+  function crash(t, vol) { noiseHit(t, 1.4, vol, 'highpass', 5200, master); noiseHit(t, 1.8, vol * 0.6, 'highpass', 4000, verbIn); }
+  // the chase is a song, not a loop: five 8-bar sections, each with its own chords, bass, arpeggio and melody
+  const PROGS = [
+    [[57, 60, 64], [53, 57, 60], [50, 53, 57], [52, 56, 59]],   // Am F Dm E
+    [[53, 57, 60], [55, 59, 62], [52, 55, 59], [57, 60, 64]],   // F G Em Am
+    [[50, 53, 57], [57, 60, 64], [58, 62, 65], [52, 56, 59]],   // Dm Am Bb E
+  ];
+  const N_ = null;
+  const BASSES = [
+    [0, 0, 12, 0, 0, 0, 12, 0, 0, 0, 12, 0, 0, 0, 12, 7],        // rolling
+    [0, N_, 12, 0, N_, 0, 12, N_, 0, N_, 12, 0, 7, N_, 12, 10],  // gallop
+    [0, 0, 0, 0, 12, 12, 0, 0, 0, 0, 0, 0, 12, 12, 7, 5],        // stomp
+    [0, N_, N_, N_, N_, N_, N_, N_, 7, N_, N_, N_, N_, N_, N_, N_], // breakdown: long notes
+  ];
+  const ARPS = [[0, 2, 1, 2, 3, 2, 1, 2], [0, 1, 2, 3, 2, 1, 2, 1], [3, 2, 1, 0, 1, 2, 0, 2], [0, -1, 2, -1, 1, -1, 3, -1]];
+  // melody: scale steps over each chord (index into chord tones, 3 = octave), -1 rests
+  const MELODY = [[0, -1, 1, -1, 2, -1, 1, 0], [2, -1, 3, 2, 1, -1, 0, -1], [3, -1, 2, -1, 1, 2, 1, -1], [1, 2, 3, -1, 2, -1, 0, -1]];
+  const SECTIONS = [
+    { prog: 0, bass: 0, arp: 0 },
+    { prog: 0, bass: 1, arp: 1, mel: 0 },
+    { prog: 1, bass: 2, arp: 2, mel: 1 },
+    { prog: 1, bass: 3, arp: 3, brk: true },
+    { prog: 2, bass: 1, arp: 1, mel: 2, drop: true },
+  ];
+  const FILLS = [
+    [1, 0, 1, 0], [2, 2, 2, 2], [1, 2, 1, 2], [2, 0, 2, 2], [1, 1, 2, 2],   // per 16th of the last beat: 1 kick, 2 snare
+  ];
+  let lastMode = 'title';
   function play(st, t) {
-    const L = LEVELS[mode], bar = Math.floor(st / 16), s = st % 16, chord = CHORDS[bar % 4], root = chord[0];
-    const dur = SPB * (1 + slow * 0.35);
+    const L = LEVELS[mode];
+    if (!L.chase) { lastMode = mode; return playCalm(st, t, L); }
+    const bar = Math.floor(st / 16), s = st % 16, phrase = Math.floor(bar / 8), pb = bar % 8;
+    const sec = SECTIONS[phrase % SECTIONS.length], chord = PROGS[sec.prog][bar % 4], root = chord[0], dur = spb * (1 + slow * 0.35);
+    // getting spotted or locked down hits at once
+    if (mode !== lastMode && LEVELS[lastMode].chase && L.chase > LEVELS[lastMode].chase) { crash(t, 0.22); for (const m of chord) voice('sawtooth', hz(m + 12), t, dur * 6, 0.05, master, { detune: 9 }); }
+    lastMode = mode;
+    const brk = sec.brk && pb < 6, build = sec.brk && pb >= 6;
+    if (s === 0 && pb === 0 && (sec.drop || phrase % SECTIONS.length === 0)) crash(t, 0.18 * L.drums);
+    // pads
+    if (s === 0 && L.pad) for (const m of [...chord, root - 12]) for (const dt of [-11, 11]) voice('sawtooth', hz(m), t, dur * 16, (brk ? 0.06 : 0.045) * L.pad, padF, { attack: brk ? 0.6 : 0.08, detune: dt });
+    // drums
+    const fill = bar % 4 === 3 && s >= 12 && !brk ? FILLS[(phrase + bar) % FILLS.length][s - 12] : 0;
+    if (!brk) {
+      if (s % 4 === 0 && !fill) { kick(t, 0.62 * L.drums); pump(t, 0.6); }
+      if ((s === 4 || s === 12) && !fill) { noiseHit(t, 0.12, 0.24 * L.drums, 'bandpass', 1500, master); noiseHit(t, 0.2, 0.16 * L.drums, 'bandpass', 1500, verbIn); }
+      if (fill === 1) { kick(t, 0.5 * L.drums); pump(t, 0.4); }
+      if (fill === 2) noiseHit(t, 0.08, 0.2 * L.drums, 'bandpass', 1900 + (s - 12) * 200, master);
+      if (L.chase >= 2 || s % 2 === 0) noiseHit(t, 0.025, (s % 4 === 2 ? 0.09 : 0.045) * L.drums, 'highpass', 8000, master);
+      if (s % 4 === 2 && (L.chase >= 2 || sec.drop)) noiseHit(t, 0.12, 0.05 * L.drums, 'highpass', 6500, master);
+    } else if (s % 8 === 4) noiseHit(t, 0.025, 0.04 * L.drums, 'highpass', 9000, master);
+    // build: snare roll that speeds up, and a riser
+    if (build) {
+      if (pb === 6 && s === 0) riser(t, spb * 32, 0.2);
+      const every = pb === 6 ? 4 : s < 8 ? 2 : 1;
+      if (s % every === 0) noiseHit(t, 0.06, (0.06 + (pb - 6) * 0.06 + s * 0.006) * L.drums, 'bandpass', 2000 + s * 60, master);
+    }
+    if (L.chase === 3 && bar % 4 === 3 && s >= 12 && !brk) noiseHit(t, 0.06, (0.1 + (s - 12) * 0.05) * L.drums, 'bandpass', 2200, master);
+    // bass
+    const bp = BASSES[sec.bass][s];
+    if (bp !== null) pluck(hz(root - 24 + bp), t, brk ? dur * 7 : dur * 0.95, (brk ? 0.28 : 0.34) * L.bass, brk ? 900 : s % 4 === 0 ? 2600 : 1500);
+    // arpeggio: eighths when hidden, sixteenths an octave up once spotted; sparse in the breakdown
+    const fast = L.chase >= 2 && !brk;
+    if (L.arp && (fast || s % 2 === 0)) {
+      const k = ARPS[sec.arp][(fast ? s : s / 2) % 8];
+      if (k >= 0) voice('square', hz(chord[k % 3] + (k === 3 ? 12 : 0) + (fast ? 24 : 12)), t, dur * (brk ? 1.6 : 0.8), (brk ? 0.05 : 0.045) * L.arp, arpBus);
+    }
+    // melody in the sections that have one; lockdown always plays it, harder
+    const melIdx = sec.mel ?? (L.chase === 3 && !brk ? (phrase % 4) : null);
+    if (melIdx !== null && s % 2 === 0) {
+      const n = MELODY[(melIdx + bar) % MELODY.length][s / 2];
+      if (n >= 0) {
+        const m = chord[n % 3] + 12 + (n === 3 ? 12 : 0);
+        if (L.chase === 3) for (const dt of [-14, 14]) voice('sawtooth', hz(m), t, dur * 1.8, 0.035, padF, { detune: dt });
+        else voice('triangle', hz(m + 12), t, dur * 1.9, 0.07, arpBus);
+      }
+    }
+    if (L.chip && bar % 2 === 1 && s >= 12 && !brk) voice('square', hz(chord[(s - 12) % 3] + 36), t, dur * 0.5, 0.03 * L.chip, master);
+    // lockdown siren
+    if (L.alarm && (s === 0 || s === 8) && !brk) for (const dt of [-25, 25]) voice('sawtooth', hz(s === 0 ? 81 : 79), t, dur * 7.5, 0.022, master, { attack: 0.02, detune: dt });
+  }
+  function playCalm(st, t, L) {
+    const bar = Math.floor(st / 16), s = st % 16, chord = CALM[bar % 4], root = chord[0];
+    const dur = spb * (1 + slow * 0.35);
     if (s === 0 && L.pad) for (const m of [...chord, root - 12]) for (const dt of [-9, 9]) voice('sawtooth', hz(m), t, dur * 16, 0.05 * L.pad, padF, { attack: 0.35, detune: dt });
     if (s % 2 === 0 && L.bass) voice('sawtooth', hz(root - 24 + (s % 8 === 6 ? 12 : 0)), t, dur * 1.7, 0.22 * L.bass, bassF);
     if (L.arp) { const k = [0, 1, 2, 3, 2, 1, 0, 2][s % 8], m = chord[k % 3] + (k === 3 ? 12 : 0) + 12; voice('square', hz(m), t, dur * 0.9, 0.05 * L.arp, arpBus); }
     if (L.drums) {
-      const four = mode === 'lockdown';
-      if (s === 0 || s === 8 || (four && (s === 4 || s === 12)) || (s === 10 && bar % 2)) {
-        const o = ctx.createOscillator(), g = ctx.createGain();
-        o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.18);
-        g.gain.setValueAtTime(0.55 * L.drums, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
-        o.connect(g).connect(master); o.start(t); o.stop(t + 0.25);
-      }
+      if (s === 0 || s === 8 || (s === 10 && bar % 2)) kick(t, 0.55 * L.drums);
       if (s === 4 || s === 12) { noiseHit(t, 0.16, 0.22 * L.drums, 'bandpass', 1700, master); noiseHit(t, 0.16, 0.18 * L.drums, 'bandpass', 1700, verbIn); }
-      if (four ? true : s % 2 === 0) noiseHit(t, 0.03, (s % 4 === 2 ? 0.08 : 0.05) * L.drums, 'highpass', 7500, master);
+      if (s % 2 === 0) noiseHit(t, 0.03, (s % 4 === 2 ? 0.08 : 0.05) * L.drums, 'highpass', 7500, master);
     }
     if (L.chip && bar % 2 === 1 && s >= 12) voice('square', hz(chord[(s - 12) % 3] + 24), t, dur * 0.6, 0.035 * L.chip, master);
-    if (L.alarm && (s === 0 || s === 8)) for (const dt of [-25, 25]) voice('sawtooth', hz(s === 0 ? 76 : 74), t, dur * 7.5, 0.04, padF, { attack: 0.02, detune: dt });
   }
   function tick() {
     if (!_audio || _audio.state !== 'running') return;
@@ -1817,15 +1922,17 @@ const MUSIC = (() => {
       else mode = 'hidden';
     } else if (state !== 'paused') mode = 'title';
     slow = state === 'playing' && G.empUntil > G.time ? 1 : 0;
+    spb = 60 / BPM[mode] / 4;
+    if (dly) dly.delayTime.setTargetAtTime(spb * 3, ctx.currentTime, 0.1);
     const audible = on && !_muted && state !== 'paused';
     const now = ctx.currentTime;
-    master.gain.setTargetAtTime(audible ? 0.085 : 0, now, 0.15);
+    master.gain.setTargetAtTime(audible ? VOL : 0, now, 0.15);
     padF.frequency.setTargetAtTime(LEVELS[mode].cut * (slow ? 0.5 : 1), now, 0.4);
     bassF.frequency.setTargetAtTime(mode === 'cut' ? 300 : 520, now, 0.3);
     if (nextT < now - 0.3) nextT = now + 0.05;
     while (nextT < now + 0.15) {
       if (audible) play(step, nextT);
-      nextT += SPB * (slow ? 1.35 : 1);
+      nextT += spb * (slow ? 1.35 : 1);
       step++;
     }
   }
@@ -2165,10 +2272,11 @@ function drawTitle(dt) {
   items.forEach((it, k) => {
     const r = 19 + k * 2, sel = k === menuSel;
     if (it.id === 'handle') {
-      text(r, 14, 'HANDLE:', sel ? BGREEN : DIM);
-      text(r, 22, handle, sel ? FG : shade(FG, 0.7), null, 0.3);
-      if (sel && Math.sin(T * 8) > 0) put(r, 22 + handle.length, '█', BGREEN, 0.7);
-      if (sel) text(r + 1, 22, 'type to change', shade(GREEN, 0.5));
+      if (sel) put(r, 13, '▶', BGREEN, 0.8);
+      text(r, 15, 'HANDLE:', sel ? BGREEN : DIM);
+      text(r, 24, handle, editing ? BG : sel ? FG : shade(FG, 0.7), editing ? GREEN : null, 0.3);
+      if (editing && Math.sin(T * 8) > 0) put(r, 24 + handle.length, '█', BGREEN, 0.7);
+      text(r, 26 + Math.max(handle.length, 9), editing ? 'type · ENTER done' : sel ? 'SPACE to change' : '▲ to change', editing ? BGREEN : shade(GREEN, sel ? 0.7 : 0.45));
       return;
     }
     if (sel) put(r, 13, '▶', BGREEN, 0.8);
@@ -2218,16 +2326,28 @@ function build() {
   scene.traverse(o => { if (o.isHemisphereLight) o.intensity = 0.35; });
   sun.intensity = 0.4;
   // handle typing on the title screen: letters must not reach the frame's keys while the field is selected
+  // handle: select it, SPACE or ENTER to edit, type, ENTER (or ESC / an arrow) when done. While editing every key is ours.
   addEventListener('keydown', ev => {
-    if (state !== 'title' || menuItems()[menuSel]?.id !== 'handle') return;
-    if (ev.key === 'Backspace' || (ev.key.length === 1 && /[A-Za-z0-9_-]/.test(ev.key))) {
-      if (ev.key === 'Backspace') handle = handle.slice(0, -1);
-      else if (handle.length < 12) handle += ev.key;
-      persist('handle', handle);
-      sound(1200, 0.02, 'square', 1200, 0.03);
-      ev.preventDefault(); ev.stopImmediatePropagation();
+    if (state !== 'title' || filesOpen || menuItems()[menuSel]?.id !== 'handle') { editing = false; return; }
+    const stop = () => { ev.preventDefault(); ev.stopImmediatePropagation(); };
+    if (!editing) {
+      if (ev.code === 'Space' || ev.code === 'Enter') { editing = true; sound(900, 0.05, 'square', 1200, 0.05); stop(); }
+      return;
     }
+    if (['Enter', 'Escape', 'Tab', ' ', 'ArrowUp', 'ArrowDown'].includes(ev.key)) {
+      editing = false; if (!handle) handle = 'netrunner'; persist('handle', handle);
+      sound(1200, 0.05, 'square', 1600, 0.05);
+      if (ev.key === 'ArrowDown') menuSel = 1;
+      return stop();
+    }
+    if (ev.key === 'Backspace') handle = handle.slice(0, -1);
+    else if (ev.key.length === 1 && /[A-Za-z0-9_-]/.test(ev.key) && handle.length < 12) handle += ev.key;
+    else return stop();
+    persist('handle', handle);
+    sound(1200, 0.02, 'square', 1200, 0.03);
+    stop();
   }, true);
+  _unlockSound();                                   // music on the title at once where the browser allows it
   addEventListener('keydown', ev => {
     if (state === 'title' && filesOpen && ev.code === 'Escape') { filesOpen = false; ev.preventDefault(); ev.stopImmediatePropagation(); return; }
     if (ev.code === 'KeyN' && !ev.repeat) MUSIC.toggle();
@@ -2265,11 +2385,12 @@ function screenInput(code) {
   }
   if (state === 'title') {
     const items = menuItems();
-    const onHandle = items[menuSel]?.id === 'handle';
+    const onHandle = editing;
     if (code === 'ArrowUp' || (!onHandle && (code === 'KeyW' || code === 'KeyK'))) { menuSel = Math.max(0, menuSel - 1); sound(900, 0.03, 'square', 900, 0.04); return true; }
     if (code === 'ArrowDown' || (!onHandle && (code === 'KeyS' || code === 'KeyJ'))) { menuSel = Math.min(items.length - 1, menuSel + 1); sound(900, 0.03, 'square', 900, 0.04); return true; }
     if (code === 'Space' || code === 'Enter') {
-      const it = onHandle ? items[1] : items[menuSel];
+      const it = items[menuSel];
+      if (it.id === 'handle') return true;
       if (it.locked) { sound(200, 0.15, 'square', 150, 0.08); return true; }
       if (it.id === 'files') { filesOpen = true; fileSel = 0; sound(900, 0.05, 'square', 1200, 0.05); return true; }
       pendingMode = it.id;
